@@ -132,6 +132,8 @@ class Config {
 
 	string danmakuUrl;
 	string subtitleUrl;
+
+	int maxliveroom = 200;
 };
 
 Config ReadConfigFile(string file) {
@@ -149,6 +151,9 @@ Config ReadConfigFile(string file) {
 					break;
 				}
 			}
+		}
+		if (root["maxliveroom"].isNumeric()) {
+			config.maxliveroom = root["maxliveroom"].asInt();
 		}
 		if (root["danmaku"].isObject()) {
 			JsonValue danmaku = root["danmaku"];
@@ -440,7 +445,7 @@ string Video(string bvid, const string &in path, dictionary &MetaData, array<dic
 		}
 	}
 
-	res = apiPost("/x/player/v2?bvid=" + bvid + "&cid=" + cid);
+	res = apiPost("/x/player/wbi/v2?bvid=" + bvid + "&cid=" + cid);
 	if (res.empty()) {
 		return url;
 	}
@@ -580,15 +585,15 @@ string Video(string bvid, const string &in path, dictionary &MetaData, array<dic
 					flacqualityitem["itag"] = 258;
 					QualityList.insertLast(flacqualityitem);
 				}
-                JsonValue audios = data["dash"]["audio"];
-                if (@QualityList !is null) {
+				JsonValue audios = data["dash"]["audio"];
+				if (@QualityList !is null) {
 					for (int i = 0; i < audios.size(); i++) {
 						string audioquality;
-                        audioquality = formatFloat(audios[i]["bandwidth"].asInt() / 1000.0, "", 0, 1) + "K";
+						audioquality = formatFloat(audios[i]["bandwidth"].asInt() / 1000.0, "", 0, 1) + "K";
 						dictionary audioqualityitem;
 						int audioid = audios[i]["id"].asInt();
 						int audioitag = getAudioItag(audioid);
-                        audioqualityitem["url"] = audios[i]["baseUrl"].asString();
+						audioqualityitem["url"] = audios[i]["baseUrl"].asString();
 						audioqualityitem["quality"] =  "AAC " + audioquality;
 						audioqualityitem["qualityDetail"] = audioqualityitem["quality"];
 						audioqualityitem["itag"] = audioitag;
@@ -794,12 +799,16 @@ array<dictionary> Channel(string path) {
 	array<dictionary> videos;
 	int ps = 100;
 	int pn = 1;
-	string uid = HostRegExpParse(path, "/([0-9]+)");
-	string sid = parse(path, "sid");
+	string uid = HostRegExpParse(path, "/([0-9]+)/lists");
+	string sid = HostRegExpParse(path, "lists/([0-9]+)");
+	if (sid.empty()) {
+		return videos;
+	}
 	string baseurl;
-	bool isCollection = path.find("collectiondetail") >= 0;
+	string type = parse(path, "type", "season");
+	bool isCollection = type == "season";
 	if (isCollection) {
-		baseurl = "/x/polymer/space/seasons_archives_list?mid=" + uid + "&season_id=" + sid + "&sort_reverse=" + parse(path, "sort_reverse", "false") + "&page_size=" + ps;
+		baseurl = "/x/polymer/web-space/seasons_archives_list?mid=" + uid + "&season_id=" + sid + "&sort_reverse=" + parse(path, "sort_reverse", "false") + "&page_size=" + ps;
 	} else {
 		baseurl = "/x/series/archives?mid=" + uid + "&series_id=" + sid + "&sort=desc" + "&ps=" + ps;
 	}
@@ -823,7 +832,7 @@ array<dictionary> Channel(string path) {
 							if (item.isObject()) {
 								dictionary video;
 								video["title"] = item["title"].asString();
-								video["duration"] = item["length"].asInt() * 1000;
+								video["duration"] = item["duration"].asInt() * 1000;
 								video["url"] = "https://www.bilibili.com/video/" + item["bvid"].asString();
 								video["thumbnail"] = item["pic"].asString();
 								videos.insertLast(video);
@@ -1092,11 +1101,13 @@ array<dictionary> followingLive(uint page) {
 	return videos;
 }
 
-array<dictionary> liveCategory(uint page,string cateid,string parentAreaId) {
+array<dictionary> liveCategory(uint page, string cateid, string parentAreaId, uint liveRoomCount) {
 	array<dictionary> videos;
 	JsonReader Reader;
 	JsonValue Root;
-	string url = "https://api.live.bilibili.com/xlive/web-interface/v1/second/getList?platform=web&parent_area_id="+parentAreaId+"&area_id="+cateid+"&page=" + page;
+	string params = "platform=web&parent_area_id=" + parentAreaId + "&area_id=" + cateid + "&page=" + page;
+	string w_rid = encWbi(params);
+	string url = "https://api.live.bilibili.com/xlive/web-interface/v1/second/getList?" + params + "&w_rid=" + w_rid;
 	string res = post(url);
 	if (res.empty()) {
 		return videos;
@@ -1113,11 +1124,15 @@ array<dictionary> liveCategory(uint page,string cateid,string parentAreaId) {
 					video["thumbnail"] = item["face"].asString();
 					video["author"] = item["uname"].asString();
 					videos.insertLast(video);
+					liveRoomCount += 1;
+					if (liveRoomCount >= ConfigData.maxliveroom ) {
+						return videos;
+					}
 				}
-				if ((page - 1) * list.size() < 200) {
-					array<dictionary> videos2 = liveCategory(page+1,cateid,parentAreaId);
-					for (uint i = 0; i < videos2.size(); i++) {
-						videos.insertLast(videos2[i]);
+				if (Root["data"]["has_more"].asBool()) {
+					array<dictionary> nextVideos = liveCategory(page + 1, cateid, parentAreaId, liveRoomCount);
+					for (uint i = 0; i < nextVideos.size(); i++) {
+						videos.insertLast(nextVideos[i]);
 					}
 				}
 			}
@@ -1803,7 +1818,7 @@ bool PlaylistCheck(const string &in path) {
 		else if (path.find("/favlist") >= 0) {
 			return true;
 		}
-		else if (path.find("/channel/collectiondetail") >= 0 || path.find("/channel/seriesdetail") >= 0) {
+		else if (path.find("lists") >= 0) {
 			return true;
 		}
 		else if (HostRegExpParse(path, "/([0-9]+)/[a-zA-Z0-9]").empty()) {
@@ -1885,7 +1900,7 @@ array<dictionary> PlaylistParse(const string &in path) {
 		else if (path.find("/favlist") >= 0) {
 			return FavList(path);
 		}
-		else if (path.find("/channel/collectiondetail") >= 0 || path.find("/channel/seriesdetail") >= 0) {
+		else if (path.find("lists") >= 0) {
 			return Channel(path);
 		}
 		else if (HostRegExpParse(path, "/([0-9]+)/[a-zA-Z0-9]").empty()) {
@@ -1900,13 +1915,13 @@ array<dictionary> PlaylistParse(const string &in path) {
 	}
 	if(path.find("live.bilibili.com") >= 0) {
 		if(path.find("areaId") >= 0){
-			return liveCategory(2,HostRegExpParse(path, "areaId=([0-9]+)"), HostRegExpParse(path, "parentAreaId=([0-9]+)"));
+			return liveCategory(1,HostRegExpParse(path, "areaId=([0-9]+)"), HostRegExpParse(path, "parentAreaId=([0-9]+)"), 0);
 		}
 		if(path.find("lol") >= 0){
-			return liveCategory(2,"86","2");
+			return liveCategory(1,"86","2", 0);
 		}
 		if(path.find("hpjy") >= 0){
-			return liveCategory(2,"256","3");
+			return liveCategory(1,"256","3", 0);
 		}
 	}
 	if (path.find("www.bilibili.com") >= 0 && HostRegExpParse(path, "www.bilibili.com/([a-zA-Z0-9]+)").empty()) {
